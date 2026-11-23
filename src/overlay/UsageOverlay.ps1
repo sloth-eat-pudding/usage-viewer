@@ -451,6 +451,7 @@ $form.Add_Shown({
 })
 $timer.Add_Tick({
   try {
+    if (-not (Complete-SharedDisplaySettings)) { Show-DisplaySettings }
     if ($script:codexReapplyRequestedAt) {
       $feedback = $null
       if ([IO.File]::GetLastWriteTimeUtc($codexReapplyStatus) -ge $script:codexReapplyRequestedAt) {
@@ -1153,12 +1154,29 @@ function Show-SshSourceDialog {
 }
 
 function Show-SharedDisplaySettings {
+  if ($script:settingsProcess) { return $true }
   $settingsExe = Join-Path $PSScriptRoot "..\..\dist\UsageViewer.exe"
   if (-not (Test-Path -LiteralPath $settingsExe)) { return $false }
 
   try {
-    $settingsProcess = Start-Process -FilePath $settingsExe -ArgumentList "--settings" -Wait -PassThru
-    if ($settingsProcess.ExitCode -ne 0) { throw "Settings process exited with code $($settingsProcess.ExitCode)" }
+    $script:settingsProcess = Start-Process -FilePath $settingsExe -ArgumentList "--settings" -PassThru -ErrorAction Stop
+    # Keep the native handle so Windows PowerShell can read ExitCode after the window closes.
+    $null = $script:settingsProcess.Handle
+    $settingsButton.Enabled = $false
+    return $true
+  } catch {
+    Write-OverlayError $_
+    return $false
+  }
+}
+
+function Complete-SharedDisplaySettings {
+  if (-not $script:settingsProcess -or -not $script:settingsProcess.HasExited) { return $true }
+
+  $finishedProcess = $script:settingsProcess
+  $script:settingsProcess = $null
+  try {
+    if ($finishedProcess.ExitCode -ne 0) { throw "Settings process exited with code $($finishedProcess.ExitCode)" }
     if (-not (Test-Path -LiteralPath $displaySettingsFile)) { return $true }
 
     $savedSettings = Get-Content -LiteralPath $displaySettingsFile -Raw | ConvertFrom-Json
@@ -1185,6 +1203,9 @@ function Show-SharedDisplaySettings {
   } catch {
     Write-OverlayError $_
     return $false
+  } finally {
+    $finishedProcess.Dispose()
+    $settingsButton.Enabled = $true
   }
 }
 
