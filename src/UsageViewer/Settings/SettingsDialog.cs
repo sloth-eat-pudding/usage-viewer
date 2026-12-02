@@ -63,6 +63,20 @@ internal static class SettingsDialog
         AddSettingsSection(content, "Codex account windows");
         content.Children.Add(new TextBlock { Text = "Choose a data folder for a Codex window with full width, cache timing and cost estimates (Node.js 22+).", Foreground = System.Windows.Media.Brushes.Gray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
         var codexAccounts = new ComboBox { Width = 260, DisplayMemberPath = nameof(CodexAccountChoice.Name) };
+        var hiddenAccounts = new HashSet<string>(settings.HiddenCodexAccounts, StringComparer.OrdinalIgnoreCase);
+        var showAccount = new CheckBox { Content = "Show selected account in Usage Viewer", Foreground = System.Windows.Media.Brushes.White, Margin = new Thickness(0, 0, 0, 8) };
+        codexAccounts.SelectionChanged += (_, _) =>
+        {
+            var account = codexAccounts.SelectedItem as CodexAccountChoice;
+            showAccount.Visibility = account is not null && account.Id != "default" ? Visibility.Visible : Visibility.Collapsed;
+            showAccount.IsChecked = account is not null && !hiddenAccounts.Contains(account.Id);
+        };
+        showAccount.Click += (_, _) =>
+        {
+            if (codexAccounts.SelectedItem is not CodexAccountChoice account) return;
+            if (showAccount.IsChecked == true) hiddenAccounts.Remove(account.Id);
+            else hiddenAccounts.Add(account.Id);
+        };
         void RefreshCodexAccounts()
         {
             var (accounts, selected) = ReadCodexAccounts();
@@ -78,6 +92,7 @@ internal static class SettingsDialog
         var codexAccountRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         codexAccountRow.Children.Add(codexAccounts); codexAccountRow.Children.Add(openCodex); codexAccountRow.Children.Add(createCodex);
         content.Children.Add(codexAccountRow);
+        content.Children.Add(showAccount);
         AddSettingsSection(content, "Claude Custom sources");
         AddEditorHeader(content, false);
         var customRows = new List<SourceEditor>(); var customList = new StackPanel(); content.Children.Add(customList);
@@ -108,7 +123,7 @@ internal static class SettingsDialog
         environmentSelector.SelectionChanged += (_, _) => selectedEnvironment = environmentSelector.SelectedItem as string ?? "default";
         var environmentRow = new StackPanel { Orientation = Orientation.Horizontal }; environmentRow.Children.Add(environmentSelector); environmentRow.Children.Add(openEnvironment); content.Children.Add(environmentRow);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) }; var cancel = new Button { Content = "Cancel", MinWidth = 80, Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(8, 3, 8, 3) }; cancel.Click += (_, _) => dialog.Close(); var save = new Button { Content = "Save", MinWidth = 80, IsDefault = true, Padding = new Thickness(8, 3, 8, 3) }; save.Click += (_, _) => { IReadOnlyList<ConfiguredSource> desktopSources = detectedDesktop.Count == 0 ? new List<ConfiguredSource>() : configuredDesktop.Select((source, index) => source with { Group = SelectedGroup(claudeDesktopSelectors[index]) }).ToList(); result = new DisplaySettings(desktopSources, SelectedGroup(claudeCli), customRows.Where(row => !string.IsNullOrWhiteSpace(row.Name.Text)).Select(row => row.ToSource()).ToList(), SelectedGroup(codexDesktop), SelectedGroup(codexCli), sshRows.Where(row => !string.IsNullOrWhiteSpace(row.Host.Text)).Select(row => row.ToSource()).ToList(), selectedEnvironment, layoutSelector.SelectedIndex == 1 ? "stacked" : "columns",
-            detectedDesktop.Count == 0 ? SelectedGroup(claudeDesktopSelectors[0]) : settings.FallbackClaudeDesktopGroup, SelectedGroup(defaultSsh)); dialog.Close(); }; actions.Children.Add(cancel); actions.Children.Add(save); Grid.SetRow(actions, 2); root.Children.Add(actions); dialog.ShowDialog();
+            detectedDesktop.Count == 0 ? SelectedGroup(claudeDesktopSelectors[0]) : settings.FallbackClaudeDesktopGroup, SelectedGroup(defaultSsh)) { HiddenCodexAccounts = hiddenAccounts.ToArray() }; dialog.Close(); }; actions.Children.Add(cancel); actions.Children.Add(save); Grid.SetRow(actions, 2); root.Children.Add(actions); dialog.ShowDialog();
         return result;
     }
 

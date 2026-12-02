@@ -21,7 +21,7 @@ internal static class CodexDesktopProfiles
         catch { return null; }
     }
 
-    internal static IReadOnlyList<(string Name, string Id, JsonElement Snapshot)> ReadAccounts(string home)
+    internal static IReadOnlyList<(string Name, string Id, JsonElement Snapshot)> ReadAccounts(string home, IReadOnlyList<string>? hiddenAccounts = null)
     {
         var result = new List<(string, string, JsonElement)>();
         try
@@ -31,6 +31,7 @@ internal static class CodexDesktopProfiles
             {
                 var id = StringOrNull(profile, "id");
                 if (id is null || id.Length == 0 || id == "default" || id.Any(c => !FrameworkCompat.IsAsciiLetterOrDigit(c) && c != '_' && c != '-')) continue;
+                if (hiddenAccounts?.Contains(id, StringComparer.OrdinalIgnoreCase) == true) continue;
                 var snapshot = ReadFresh(Path.Combine(home, $"codex-account-{id}-latest.json"), id);
                 if (snapshot is not null) result.Add((StringOrNull(profile, "name") ?? id, id, snapshot.Value));
             }

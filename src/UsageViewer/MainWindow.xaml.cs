@@ -188,7 +188,7 @@ public partial class MainWindow : Window
     {
         new UsageSource("D", _displaySettings.CodexDesktopGroup, Read("codex-desktop-latest.json")),
         new UsageSource("C", _displaySettings.CodexCliGroup, Read("codex-cli-latest.json"))
-    }.Concat(CodexDesktopProfiles.ReadAccounts(_home).Select(account =>
+    }.Concat(CodexDesktopProfiles.ReadAccounts(_home, _displaySettings.HiddenCodexAccounts).Select(account =>
             new UsageSource(AbbreviateSourceLabel(account.Name, "Codex"), "account:" + account.Id, account.Snapshot)))
         .Concat(CodexSshUsageSources()).ToList();
 

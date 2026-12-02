@@ -18,6 +18,7 @@ internal sealed record DisplaySettings(IReadOnlyList<ConfiguredSource> ClaudeDes
     // Groups for the fallback sources shown when no profile or SSH source is configured.
     string FallbackClaudeDesktopGroup = "1", string FallbackCodexSshGroup = "2")
 {
+    public IReadOnlyList<string> HiddenCodexAccounts { get; init; } = Array.Empty<string>();
     public string ClaudeDesktopGroup => ClaudeDesktopSources.FirstOrDefault()?.Group ?? FallbackClaudeDesktopGroup;
     public string ClaudeCustomPath => ClaudeCustomSources.FirstOrDefault()?.Path ?? "";
     public string ClaudeCustomGroup => ClaudeCustomSources.FirstOrDefault()?.Group ?? "1";
@@ -26,8 +27,13 @@ internal sealed record DisplaySettings(IReadOnlyList<ConfiguredSource> ClaudeDes
     public static DisplaySettings FromJson(JsonElement root) => new(
         Sources(root, "claude_desktop_sources", null, "claude_desktop_group", "Desktop"), Group(root, "claude_cli_group", "1"), Sources(root, "claude_custom_sources", "claude_custom_path", "claude_custom_group", "Custom"),
         Group(root, "codex_desktop_group", "1"), Group(root, "codex_cli_group", "1"), Sources(root, "codex_ssh_sources", null, "codex_ssh_group", "SSH"), Environment(root), String(root, "display_layout") == "stacked" ? "stacked" : "columns",
-        Group(root, "claude_desktop_group", "1"), Group(root, "codex_ssh_group", "2"));
-    public object ToStorage() => new { claude_desktop_group = ClaudeDesktopGroup, claude_desktop_sources = ClaudeDesktopSources, claude_cli_group = ClaudeCliGroup, claude_custom_sources = ClaudeCustomSources, codex_desktop_group = CodexDesktopGroup, codex_cli_group = CodexCliGroup, codex_ssh_group = CodexSshGroup, codex_ssh_sources = CodexSshSources, claude_user_environment = ClaudeUserEnvironment, display_layout = DisplayLayout };
+        Group(root, "claude_desktop_group", "1"), Group(root, "codex_ssh_group", "2"))
+    {
+        HiddenCodexAccounts = root.TryGetProperty("hidden_codex_accounts", out var ids) && ids.ValueKind == JsonValueKind.Array
+            ? ids.EnumerateArray().Where(id => id.ValueKind == JsonValueKind.String).Select(id => id.GetString()!).ToArray()
+            : Array.Empty<string>()
+    };
+    public object ToStorage() => new { hidden_codex_accounts = HiddenCodexAccounts, claude_desktop_group = ClaudeDesktopGroup, claude_desktop_sources = ClaudeDesktopSources, claude_cli_group = ClaudeCliGroup, claude_custom_sources = ClaudeCustomSources, codex_desktop_group = CodexDesktopGroup, codex_cli_group = CodexCliGroup, codex_ssh_group = CodexSshGroup, codex_ssh_sources = CodexSshSources, claude_user_environment = ClaudeUserEnvironment, display_layout = DisplayLayout };
     private static string String(JsonElement root, string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
     private static string Group(JsonElement root, string name, string fallback) { var value = String(root, name); return string.IsNullOrWhiteSpace(value) ? fallback : NormalizeGroup(value); }
     private static IReadOnlyList<ConfiguredSource> Sources(JsonElement root, string arrayName, string? legacyPathName, string legacyGroupName, string defaultName)

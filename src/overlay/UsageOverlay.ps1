@@ -111,6 +111,7 @@ $script:ClaudeCustomPath = ""
 $script:ClaudeCustomGroup = "1"
 $script:ClaudeCustomSources = @()
 $script:CodexSshSources = @()
+$script:HiddenCodexAccounts = @()
 $script:CodexDesktopGroup = "1"
 $script:CodexCliGroup = "1"
 $script:CodexSshGroup = "2"
@@ -132,6 +133,7 @@ if (Test-Path -LiteralPath $displaySettingsFile) {
     if ($savedSettings.claude_custom_path) { $script:ClaudeCustomPath = [string]$savedSettings.claude_custom_path }
     if ($savedSettings.claude_custom_group) { $script:ClaudeCustomGroup = [string]$savedSettings.claude_custom_group }
     if ($savedSettings.PSObject.Properties.Name -contains "claude_custom_sources") { $script:ClaudeCustomSources = @($savedSettings.claude_custom_sources) }
+    $script:HiddenCodexAccounts = [string[]]$savedSettings.hidden_codex_accounts
     if ($savedSettings.codex_desktop_group) { $script:CodexDesktopGroup = [string]$savedSettings.codex_desktop_group }
     if ($savedSettings.codex_cli_group) { $script:CodexCliGroup = [string]$savedSettings.codex_cli_group }
     if ($savedSettings.codex_ssh_group) { $script:CodexSshGroup = [string]$savedSettings.codex_ssh_group }
@@ -645,7 +647,7 @@ function Update-CombinedUsageView {
   try {
     $accounts = (Get-Content -LiteralPath (Join-Path $usageHome 'codex-account-profile-ui.json') -Raw | ConvertFrom-Json).profiles
     foreach ($account in $accounts) {
-      if ($account.id -eq 'default' -or $account.id -notmatch '^[a-zA-Z0-9_-]+$') { continue }
+      if ($script:HiddenCodexAccounts -contains $account.id -or $account.id -eq 'default' -or $account.id -notmatch '^[a-zA-Z0-9_-]+$') { continue }
       $quota = Read-CodexBridgeSnapshot (Join-Path $usageHome "codex-account-$($account.id)-latest.json") ([string]$account.id)
       if ($quota) { $codexSources += @{ Label = ConvertTo-SourceAbbreviation ([string]$account.name) 'Codex'; Group = "account:$($account.id)"; Data = $quota } }
     }
@@ -1185,6 +1187,7 @@ function Complete-SharedDisplaySettings {
     if ($savedSettings.PSObject.Properties.Name -contains "claude_desktop_sources") { $script:ClaudeDesktopSources = @($savedSettings.claude_desktop_sources) }
     if ($savedSettings.claude_cli_group) { $script:ClaudeCliGroup = Convert-GroupCode ([string]$savedSettings.claude_cli_group) }
     if ($savedSettings.PSObject.Properties.Name -contains "claude_custom_sources") { $script:ClaudeCustomSources = @($savedSettings.claude_custom_sources) }
+    $script:HiddenCodexAccounts = [string[]]$savedSettings.hidden_codex_accounts
     if ($savedSettings.codex_desktop_group) { $script:CodexDesktopGroup = Convert-GroupCode ([string]$savedSettings.codex_desktop_group) }
     if ($savedSettings.codex_cli_group) { $script:CodexCliGroup = Convert-GroupCode ([string]$savedSettings.codex_cli_group) }
     if ($savedSettings.PSObject.Properties.Name -contains "codex_ssh_sources") { $script:CodexSshSources = @($savedSettings.codex_ssh_sources) }
@@ -1244,7 +1247,7 @@ function Show-DisplaySettings {
   $dialog.ForeColor = [System.Drawing.Color]::White
   $dialog.Opacity = 0.96
   $desktopOffset = if ($script:ClaudeDesktopSources.Count -gt 1) { 28 } else { 0 }
-  $dialog.ClientSize = New-Object System.Drawing.Size(350, (550 + $desktopOffset))
+  $dialog.ClientSize = New-Object System.Drawing.Size(350, (578 + $desktopOffset))
 
   $dialogTitle = New-Object System.Windows.Forms.Label
   $dialogTitle.Text = "Display settings"
@@ -1485,6 +1488,23 @@ function Show-DisplaySettings {
   $codexAccounts.DropDownStyle = 'DropDownList'
   $codexAccounts.Location = New-Object System.Drawing.Point(20, (458 + $desktopOffset))
   $codexAccounts.Size = New-Object System.Drawing.Size(150, 28)
+  $hiddenAccounts = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($id in $script:HiddenCodexAccounts) { [void]$hiddenAccounts.Add($id) }
+  $showCodexAccount = New-Object System.Windows.Forms.CheckBox
+  $showCodexAccount.Text = 'Show selected account in Usage Viewer'
+  $showCodexAccount.AutoSize = $true
+  $showCodexAccount.Location = New-Object System.Drawing.Point(20, (490 + $desktopOffset))
+  $dialog.Controls.Add($showCodexAccount)
+  $codexAccounts.Add_SelectedIndexChanged({
+    $id = $codexAccounts.SelectedItem.id
+    $showCodexAccount.Visible = $id -and $id -ne 'default'
+    $showCodexAccount.Checked = !$hiddenAccounts.Contains([string]$id)
+  })
+  $showCodexAccount.Add_Click({
+    $id = [string]$codexAccounts.SelectedItem.id
+    if ($showCodexAccount.Checked) { [void]$hiddenAccounts.Remove($id) }
+    else { [void]$hiddenAccounts.Add($id) }
+  })
   $refreshCodexAccounts = {
     $registry = Read-CodexAccountRegistry (Join-Path $usageHome 'codex-account-profile-ui.json') (Join-Path $env:LOCALAPPDATA 'UsageViewer\CodexProfiles')
     $codexAccounts.Items.Clear()
@@ -1510,7 +1530,7 @@ function Show-DisplaySettings {
 
   $layoutSelector = New-Object System.Windows.Forms.ComboBox
   $layoutSelector.DropDownStyle = 'DropDownList'
-  $layoutSelector.Location = New-Object System.Drawing.Point(20, (490 + $desktopOffset))
+  $layoutSelector.Location = New-Object System.Drawing.Point(20, (518 + $desktopOffset))
   $layoutSelector.Size = New-Object System.Drawing.Size(220, 24)
   [void]$layoutSelector.Items.Add('Two rows / columns')
   [void]$layoutSelector.Items.Add('Stacked rows')
@@ -1520,7 +1540,7 @@ function Show-DisplaySettings {
   $save = New-Object System.Windows.Forms.Button
   $save.Text = "Save"
   $save.DialogResult = [System.Windows.Forms.DialogResult]::OK
-  $save.Location = New-Object System.Drawing.Point(255, (515 + $desktopOffset))
+  $save.Location = New-Object System.Drawing.Point(255, (543 + $desktopOffset))
   $save.Size = New-Object System.Drawing.Size(75, 25)
   $dialog.AcceptButton = $save
   $dialog.Controls.Add($save)
@@ -1552,6 +1572,7 @@ function Show-DisplaySettings {
     $script:ClaudeCliGroup = [string]$claudeCli.SelectedItem
     Set-SourceDisplayGroup -Sources $script:ClaudeCustomSources -PreviousGroup $script:ClaudeCustomGroup -SelectedGroup ([string]$claudeCustom.SelectedItem)
     $script:ClaudeCustomGroup = [string]$claudeCustom.SelectedItem
+    $script:HiddenCodexAccounts = @($hiddenAccounts)
     $script:CodexDesktopGroup = [string]$codexDesktop.SelectedItem
     $script:CodexCliGroup = [string]$codexCli.SelectedItem
     Set-SourceDisplayGroup -Sources $script:CodexSshSources -PreviousGroup $script:CodexSshGroup -SelectedGroup ([string]$ssh.SelectedItem)
@@ -1564,6 +1585,7 @@ function Show-DisplaySettings {
       claude_custom_path = $script:ClaudeCustomPath
       claude_custom_group = $script:ClaudeCustomGroup
       claude_custom_sources = @($script:ClaudeCustomSources)
+      hidden_codex_accounts = $script:HiddenCodexAccounts
       codex_desktop_group = $script:CodexDesktopGroup
       codex_cli_group = $script:CodexCliGroup
       codex_ssh_group = $script:CodexSshGroup

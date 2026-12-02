@@ -78,6 +78,11 @@ static void CodexBridge()
     Equal(0, CodexDesktopProfiles.ReadAccounts(home).Count, "Mismatched account file is excluded");
     store.Write("codex-account-other-latest.json", new { source = "codex-desktop-bridge", profile_id = "other", observed_at = DateTimeOffset.UtcNow.ToString("O") });
     Equal(1, CodexDesktopProfiles.ReadAccounts(home).Count, "Registered account stays independent");
+    var hidden = DisplaySettings.Default with { HiddenCodexAccounts = new[] { "other" } };
+    using var saved = JsonDocument.Parse(JsonSerializer.Serialize(hidden.ToStorage()));
+    var restored = DisplaySettings.FromJson(saved.RootElement);
+    Equal(0, CodexDesktopProfiles.ReadAccounts(home, restored.HiddenCodexAccounts).Count, "Saved preference hides the second account");
+    Equal(1, CodexDesktopProfiles.ReadAccounts(home, Array.Empty<string>()).Count, "Showing the account restores its existing quota");
 }
 
 static void ClaudeProfiles()
