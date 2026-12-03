@@ -46,8 +46,8 @@ try {
   $worker = @'
 [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
-if ($inputData.message -ceq 'simulate blocked Enter') {
-  throw 'Gemini did not submit after Enter. Check the draft in Gemini Desktop before retrying.'
+if ($inputData.message -ceq 'simulate unacknowledged submit') {
+  throw 'Gemini did not acknowledge the send action. Check the draft in Gemini Desktop before retrying.'
 }
 [IO.File]::AppendAllText($inputData.sessionFile,'!')
 $inputData.message
@@ -66,12 +66,12 @@ $inputData.message
   $request.message = 'different'
   if ((Post $origin).code -ne 409) { throw 'Conflicting retry accepted' }
 
-  $request = @{sessionId=[guid]::NewGuid().ToString();requestId=[guid]::NewGuid().ToString();message='simulate blocked Enter'}
-  if ((Post $origin).code -ne 202) { throw 'Blocked Enter test request not accepted' }
+  $request = @{sessionId=[guid]::NewGuid().ToString();requestId=[guid]::NewGuid().ToString();message='simulate unacknowledged submit'}
+  if ((Post $origin).code -ne 202) { throw 'Unacknowledged submit test request not accepted' }
   $failure = Wait-TurnResult
   $retry = Post $origin
   if ($failure.code -ne 422 -or $failure.body.status -ne 'error' -or
-      $failure.body.error -notlike 'Gemini did not submit after Enter.*' -or
+      $failure.body.error -notlike 'Gemini did not acknowledge the send action.*' -or
       $retry.code -ne 422 -or $retry.body.error -cne $failure.body.error) {
     throw 'Send failure was not reported consistently on polling and retry.'
   }
