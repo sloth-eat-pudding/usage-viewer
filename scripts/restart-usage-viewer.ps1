@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 # windows inherit a profile-specific home, which must not split these services.
 $env:USAGE_VIEWER_HOME = Join-Path $env:USERPROFILE '.usage-viewer'
 $patterns = @(
+  '*-File*gemini-desktop-bridge.ps1*',
   '*UsageOverlay.ps1*',
   '*sync-codex-remote.ps1*',
   '*watch-codex-desktop-usage.ps1*',
@@ -42,6 +43,7 @@ try {
 }
 
 Start-Sleep -Milliseconds 500
+Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',"`"$PSScriptRoot\gemini-desktop-bridge.ps1`"" -WindowStyle Hidden
 Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',"$PSScriptRoot\watch-codex-desktop-usage.ps1" -WindowStyle Hidden
 Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',"$PSScriptRoot\..\src\overlay\UsageOverlay.ps1",'-DisplayMode','combined' -WindowStyle Hidden
 Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$PSScriptRoot\start-codex-reader.vbs`"" -WindowStyle Hidden

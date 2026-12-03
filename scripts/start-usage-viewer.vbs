@@ -24,6 +24,9 @@ shell.Run cleanupWindows, 0, True
 
 ' This entry point is intentionally independent from the WPF executable.
 ' It always runs the script-based readers and PowerShell overlay.
+cleanupGeminiBridge = "powershell.exe -NoProfile -WindowStyle Hidden -Command " & Chr(34) & "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' -and $_.ProcessId -ne $PID -and $_.CommandLine -like '*-File*gemini-desktop-bridge.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" & Chr(34)
+shell.Run cleanupGeminiBridge, 0, True
+shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " & Chr(34) & folder & "\gemini-desktop-bridge.ps1" & Chr(34), 0, False
 If fso.FileExists(claudeUsageInjectorPath) Then
   shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " & Chr(34) & claudeUsageInjectorPath & Chr(34), 0, False
 End If

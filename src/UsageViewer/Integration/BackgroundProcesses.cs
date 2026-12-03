@@ -10,12 +10,34 @@ internal sealed class BackgroundProcesses : IDisposable
     private readonly string _home;
     private Process? _claudeUsageInjectorProcess;
     private Process? _codexUsageProcess;
+    private Process? _geminiBridge;
 
     internal BackgroundProcesses(string home) => _home = home;
     internal void Start()
     {
         StartCodexDesktopUsage();
         StartClaudeDesktopUsageInjector();
+        StartGeminiBridge();
+    }
+
+    private void StartGeminiBridge()
+    {
+        try
+        {
+            Directory.CreateDirectory(_home);
+            foreach (var name in new[] { "gemini-desktop-turn.ps1", "gemini-desktop-bridge.ps1" })
+            {
+                using var stream = typeof(BackgroundProcesses).Assembly.GetManifestResourceStream($"UsageViewer.{name}")
+                    ?? throw new InvalidDataException($"Missing {name}");
+                using var reader = new StreamReader(stream);
+                File.WriteAllText(Path.Combine(_home, name), reader.ReadToEnd(), new UTF8Encoding(true));
+            }
+            _geminiBridge = Process.Start(new ProcessStartInfo {
+                FileName = "powershell.exe", UseShellExecute = false, CreateNoWindow = true,
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{Path.Combine(_home, "gemini-desktop-bridge.ps1")}\""
+            });
+        }
+        catch (Exception error) { TraceClaude($"Gemini desktop bridge start failed={error.Message}"); }
     }
 
     private void StartCodexDesktopUsage()
@@ -95,6 +117,7 @@ internal sealed class BackgroundProcesses : IDisposable
     {
         Stop(_claudeUsageInjectorProcess);
         Stop(_codexUsageProcess);
+        Stop(_geminiBridge);
     }
 
     private static void Stop(Process? process)

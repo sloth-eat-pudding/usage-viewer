@@ -17,6 +17,8 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\..\scripts\gemini-desktop-bridge.ps1" LogicalName="UsageViewer.gemini-desktop-bridge.ps1" />
+    <EmbeddedResource Include="..\..\scripts\gemini-desktop-turn.ps1" LogicalName="UsageViewer.gemini-desktop-turn.ps1" />
     <EmbeddedResource Include="..\..\scripts\usage-source-policy.ps1" LogicalName="UsageViewer.UsageSourcePolicy.ps1" />
     <PackageReference Include="System.Text.Json" Version="10.0.14" />
   </ItemGroup>

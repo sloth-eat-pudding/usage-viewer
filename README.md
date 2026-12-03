@@ -56,6 +56,12 @@ Claude 來源包括 Desktop、CLI 與可選的自訂 `plan-usage-history.json`�
 
 每份 snapshot 都保留來源、觀測時間、5h/7d 百分比與重置時間。遠端 Codex snapshot 使用時間單調保護，避免同步到較舊 session 時覆寫較新的資料。
 
+## Token Chat 與 Gemini 桌面版
+
+在使用 Gemini 的同一台 Windows 電腦開啟 `http://localhost:24000/token-chat/`。網站端支援 Gemini 時，可在新聊天選擇 Gemini。Usage Viewer 透過 Windows 無障礙控制項操作已登入的繁體中文 Gemini App；同一個網站聊天室會接續同一個 Gemini 對話。App 需要有聊天主視窗，續問時對話須仍可在側欄找到。
+
+Windows bridge 隨 Usage Viewer 啟動，接收 `POST http://127.0.0.1:8766/gemini/chat`。支援的瀏覽器來源為 `http://localhost:24000` 和 `http://127.0.0.1:24000`。JSON 包含 UUID 格式的 `sessionId`、每則訊息唯一的 UUID `requestId` 及文字 `message`。網站以相同三個欄位輪詢，收到 202 表示等待，200 會帶回 `text`。重新整理時沿用原 requestId；若請求中途被打斷，先到 App 確認送出狀態。為支援重試，bridge 會在 `%USERPROFILE%\.usage-viewer\gemini-chat` 保留這個整合產生的回覆與對話對應。
+
 ## Claude Code status line
 
 將 [`config/settings.json`](config/settings.json) 的 `statusLine` 設定合併到 `%USERPROFILE%\.claude\settings.json`，並把 command 中的路徑改成此專案內 `src\readers\statusline-usage-capture.js` 的實際絕對路徑。
