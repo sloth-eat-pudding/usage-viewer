@@ -129,9 +129,9 @@ public static class GeminiDesktopKeyboard
         if (inputs.Count != 0) Send(window, field, inputs.ToArray());
     }
 
-    public static void PressEnter(IntPtr window, AutomationElement field)
+    public static void PressEnter(IntPtr window, AutomationElement control)
     {
-        Send(window, field, new[] { Key(EnterScanCode, ScanCode), Key(EnterScanCode, ScanCode | KeyUp) });
+        Send(window, control, new[] { Key(EnterScanCode, ScanCode), Key(EnterScanCode, ScanCode | KeyUp) });
     }
 
     private static Input Key(ushort scanCode, uint flags)
@@ -144,9 +144,9 @@ public static class GeminiDesktopKeyboard
         };
     }
 
-    private static void Send(IntPtr window, AutomationElement field, Input[] inputs)
+    private static void Send(IntPtr window, AutomationElement control, Input[] inputs)
     {
-        if (!field.Current.HasKeyboardFocus || !IsForeground(window))
+        if (!control.Current.HasKeyboardFocus || !IsForeground(window))
             throw new InvalidOperationException("Gemini lost keyboard focus. Check the draft before retrying.");
         foreach (int modifier in Modifiers)
         {
@@ -221,15 +221,27 @@ function Send-ComposerMessage($window, $doc, $expectedUrl, $message) {
 
   $text = $message -replace '\r\n?', "`n"
   [GeminiDesktopKeyboard]::TypeText($window, $field, $text)
-  $null = Wait-Until {
+  $send = Wait-Until {
     if ((ValueOf $doc) -cne $expectedUrl -or !$field.Current.HasKeyboardFocus -or
         ![GeminiDesktopKeyboard]::IsForeground($window)) {
       throw 'Gemini conversation or focus changed before send. Check the draft before retrying.'
     }
-    $send = Visible-Control $doc '傳送訊息' ([Windows.Automation.ControlType]::Button)
-    $send -and $send.Current.IsEnabled -and ((ValueOf $field) -replace '\r\n?', "`n") -ceq $text
+    $button = Visible-Control $doc '傳送訊息' ([Windows.Automation.ControlType]::Button)
+    if ($button -and $button.Current.IsEnabled -and $button.Current.IsKeyboardFocusable -and
+        ((ValueOf $field) -replace '\r\n?', "`n") -ceq $text) { return $button }
   } 5 'Gemini draft did not match the prompt or the send button was unavailable.'
-  [GeminiDesktopKeyboard]::PressEnter($window, $field)
+  $send.SetFocus()
+  $null = Wait-Until {
+    if ((ValueOf $doc) -cne $expectedUrl -or ![GeminiDesktopKeyboard]::IsForeground($window)) {
+      throw 'Gemini conversation or focus changed before send. Check the draft before retrying.'
+    }
+    if (!$send.Current.HasKeyboardFocus -or !$send.Current.IsEnabled -or $send.Current.IsOffscreen) { return }
+    if (((ValueOf $field) -replace '\r\n?', "`n") -cne $text) {
+      throw 'Gemini conversation or draft changed before send. Check the draft before retrying.'
+    }
+    return $true
+  } 5 'Gemini send button did not gain keyboard focus.'
+  [GeminiDesktopKeyboard]::PressEnter($window, $send)
   $null = Wait-Until {
     try { $currentDoc = AppDocument } catch { return }
     if (Visible-Control $currentDoc '停止回覆' ([Windows.Automation.ControlType]::Button)) { return $true }

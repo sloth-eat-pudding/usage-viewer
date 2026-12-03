@@ -58,7 +58,7 @@ Claude 來源包括 Desktop、CLI 與可選的自訂 `plan-usage-history.json`�
 
 ## Token Chat 與 Gemini 桌面版
 
-在使用 Gemini 的同一台 Windows 電腦開啟 `http://localhost:24000/token-chat/`。網站端支援 Gemini 時，可在新聊天選擇 Gemini。Usage Viewer 從已登入的繁體中文 Gemini App 側欄開啟新對話，並透過 Windows 鍵盤輸入填字。確認 Gemini 位於前景、輸入框有焦點且文字與請求一致後，才按 Enter 送出。送出後可切換視窗。同一個網站聊天室會接續同一個 Gemini 對話，續問時對話須仍可在側欄找到。
+在使用 Gemini 的同一台 Windows 電腦開啟 `http://localhost:24000/token-chat/`。網站端支援 Gemini 時，可在新聊天選擇 Gemini。Usage Viewer 從已登入的繁體中文 Gemini App 側欄開啟新對話，並透過 Windows 鍵盤輸入填字。確認 Gemini 位於前景、輸入內容與請求一致後，會將鍵盤焦點移到「傳送訊息」按鈕，再按 Enter 送出。送出後可切換視窗。同一個網站聊天室會接續同一個 Gemini 對話，續問時對話須仍可在側欄找到。
 
 Windows bridge 隨 Usage Viewer 啟動，接收 `POST http://127.0.0.1:8766/gemini/chat`。支援的瀏覽器來源為 `http://localhost:24000` 和 `http://127.0.0.1:24000`。JSON 包含 UUID 格式的 `sessionId`、每則訊息唯一的 UUID `requestId` 及文字 `message`。網站以相同三個欄位輪詢，收到 202 表示等待，200 會帶回 `text`。重新整理時沿用原 requestId；若請求中途被打斷，先到 App 確認送出狀態。為支援重試，bridge 會在 `%USERPROFILE%\.usage-viewer\gemini-chat` 保留這個整合產生的回覆與對話對應。
 
