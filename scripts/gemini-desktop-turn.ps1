@@ -11,16 +11,172 @@ $lock = [Threading.Mutex]::new($false, 'Local\UsageViewer.GeminiDesktopTurn')
 try { $acquired = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
 if (!$acquired) { throw 'Another desktop turn is still active.' }
 try {
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+function Initialize-GeminiKeyboard {
+  $references = @('System.dll', 'System.Core.dll',
+    [Windows.Automation.AutomationElement].Assembly.Location,
+    [Windows.Automation.AutomationPattern].Assembly.Location,
+    [Windows.DependencyObject].Assembly.Location)
+  Add-Type -ReferencedAssemblies $references @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+
+public static class GeminiDesktopKeyboard
+{
+    private const ushort Shift = 0x10;
+    private const ushort Enter = 0x0D;
+    private const uint KeyUp = 0x0002;
+    private const uint Unicode = 0x0004;
+    private static readonly int[] Modifiers = { Shift, 0x11, 0x12, 0x5B, 0x5C };
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput
+    {
+        public ushort VirtualKey, ScanCode;
+        public uint Flags, Time;
+        public UIntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput
+    {
+        public int X, Y;
+        public uint Data, Flags, Time;
+        public UIntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputData
+    {
+        // The native INPUT union must also accommodate MOUSEINPUT.
+        [FieldOffset(0)] public KeyboardInput Keyboard;
+        [FieldOffset(0)] public MouseInput Mouse;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input
+    {
+        public uint Type;
+        public InputData Data;
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr window);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr processId);
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint thread, uint other, bool attach);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] inputs, int size);
+
+    public static void Activate(IntPtr window)
+    {
+        if (IsForeground(window)) return;
+        if (IsIconic(window)) ShowWindowAsync(window, 9); // SW_RESTORE
+        if (SetForegroundWindow(window)) return;
+
+        var currentThread = GetCurrentThreadId();
+        var foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+        if (foregroundThread == 0 || foregroundThread == currentThread ||
+            !AttachThreadInput(currentThread, foregroundThread, true)) return;
+        try
+        {
+            BringWindowToTop(window);
+            SetForegroundWindow(window);
+        }
+        finally
+        {
+            AttachThreadInput(currentThread, foregroundThread, false);
+        }
+    }
+
+    public static bool IsForeground(IntPtr window)
+    {
+        return window != IntPtr.Zero && GetForegroundWindow() == window;
+    }
+
+    public static void TypeText(IntPtr window, AutomationElement field, string text)
+    {
+        var inputs = new List<Input>(516);
+        foreach (char character in text)
+        {
+            if (character == '\n')
+            {
+                // In the chat composer, Shift+Enter inserts a line break.
+                inputs.Add(Key(Shift, 0, 0));
+                inputs.Add(Key(Enter, 0, 0));
+                inputs.Add(Key(Enter, 0, KeyUp));
+                inputs.Add(Key(Shift, 0, KeyUp));
+            }
+            else
+            {
+                inputs.Add(Key(0, character, Unicode));
+                inputs.Add(Key(0, character, Unicode | KeyUp));
+            }
+
+            if (inputs.Count >= 512 && !char.IsHighSurrogate(character))
+            {
+                Send(window, field, inputs.ToArray());
+                inputs.Clear();
+            }
+        }
+
+        if (inputs.Count != 0) Send(window, field, inputs.ToArray());
+    }
+
+    public static void PressEnter(IntPtr window, AutomationElement field)
+    {
+        Send(window, field, new[] { Key(Enter, 0, 0), Key(Enter, 0, KeyUp) });
+    }
+
+    private static Input Key(ushort virtualKey, ushort scanCode, uint flags)
+    {
+        return new Input {
+            Type = 1, // INPUT_KEYBOARD
+            Data = new InputData {
+                Keyboard = new KeyboardInput { VirtualKey = virtualKey, ScanCode = scanCode, Flags = flags }
+            }
+        };
+    }
+
+    private static void Send(IntPtr window, AutomationElement field, Input[] inputs)
+    {
+        if (!field.Current.HasKeyboardFocus || !IsForeground(window))
+            throw new InvalidOperationException("Gemini lost keyboard focus. Check the draft before retrying.");
+        foreach (int modifier in Modifiers)
+        {
+            if (GetAsyncKeyState(modifier) < 0)
+                throw new InvalidOperationException("Release modifier keys before using Gemini Desktop.");
+        }
+        if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) != inputs.Length)
+            throw new InvalidOperationException("Windows did not accept all keyboard input. Check the draft before retrying.");
+    }
+}
+'@
+}
 $windows = @(Get-Process Gemini -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0)
 if ($windows.Count -ne 1) { throw 'Open one signed-in Gemini desktop window.' }
-$root = [Windows.Automation.AutomationElement]::FromHandle($windows[0].MainWindowHandle)
+$window = $windows[0].MainWindowHandle
+$root = [Windows.Automation.AutomationElement]::FromHandle($window)
 $desc = [Windows.Automation.TreeScope]::Descendants
 function Named($parent, $name) {
   $parent.FindFirst($desc, [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name))
 }
 function Controls($parent, $type) {
   $parent.FindAll($desc, [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $type))
+}
+function Visible-Control($parent, $name, $type) {
+  $condition = [Windows.Automation.AndCondition]::new(
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name),
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $type),
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsOffscreenProperty, $false))
+  $controls = $parent.FindAll($desc, $condition)
+  if ($controls.Count -gt 1) { throw "Gemini exposed more than one visible '$name' control." }
+  if ($controls.Count -eq 1) { return $controls.Item(0) }
 }
 function ValueOf($element) { $element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
 function Invoke-Control($element) { $element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
@@ -40,14 +196,40 @@ function Wait-Until($test, $seconds, $failure) {
   throw $failure
 }
 function Blank-Composer($doc) {
-  $field = Named $doc '請輸入 Gemini 提示詞'
-  if (!$field) { throw 'Gemini composer unavailable (Traditional Chinese UI required).' }
+  $field = Visible-Control $doc '請輸入 Gemini 提示詞' ([Windows.Automation.ControlType]::Edit)
+  if (!$field -or !$field.Current.IsEnabled -or !$field.Current.IsKeyboardFocusable) {
+    throw 'Gemini composer is not ready for keyboard input (Traditional Chinese UI required).'
+  }
   $value = ((ValueOf $field) -replace '\s+', ' ').Trim()
   if ($value -notmatch '^(?:問問 Gemini(?: encrypted)?|)$') { throw 'Gemini has an unsent draft.' }
-  if (Named $doc '傳送訊息') { throw 'Gemini already has a draft or attachment.' }
-  if (Named $doc '停止回覆') { throw 'Gemini is still generating a reply.' }
+  if (Visible-Control $doc '傳送訊息' ([Windows.Automation.ControlType]::Button)) { throw 'Gemini already has a draft or attachment.' }
+  if (Visible-Control $doc '停止回覆' ([Windows.Automation.ControlType]::Button)) { throw 'Gemini is still generating a reply.' }
   return $field
 }
+function Send-ComposerMessage($window, $doc, $expectedUrl, $message) {
+  $field = Blank-Composer $doc
+  $field.SetFocus()
+  $null = Wait-Until {
+    $field.Current.HasKeyboardFocus -and [GeminiDesktopKeyboard]::IsForeground($window)
+  } 5 'Gemini composer did not gain keyboard focus.'
+  if ((ValueOf $doc) -cne $expectedUrl) { throw 'Gemini conversation changed before typing.' }
+  $null = Blank-Composer $doc
+
+  $text = $message -replace '\r\n?', "`n"
+  [GeminiDesktopKeyboard]::TypeText($window, $field, $text)
+  $null = Wait-Until {
+    if ((ValueOf $doc) -cne $expectedUrl -or !$field.Current.HasKeyboardFocus -or
+        ![GeminiDesktopKeyboard]::IsForeground($window)) {
+      throw 'Gemini conversation or focus changed before send. Check the draft before retrying.'
+    }
+    $send = Visible-Control $doc '傳送訊息' ([Windows.Automation.ControlType]::Button)
+    $send -and $send.Current.IsEnabled -and ((ValueOf $field) -replace '\r\n?', "`n") -ceq $text
+  } 5 'Gemini draft did not match the prompt or the send button was unavailable.'
+  [GeminiDesktopKeyboard]::PressEnter($window, $field)
+}
+Initialize-GeminiKeyboard
+[GeminiDesktopKeyboard]::Activate($window)
+$null = Wait-Until { [GeminiDesktopKeyboard]::IsForeground($window) } 5 'Bring Gemini Desktop to the foreground and retry.'
 $doc = AppDocument
 $null = Blank-Composer $doc
 $url = if (Test-Path -LiteralPath $SessionFile) { [IO.File]::ReadAllText($SessionFile) }
@@ -70,12 +252,11 @@ if ($url) {
 }
 $doc = AppDocument
 $expectedUrl = ValueOf $doc
-$field = Blank-Composer $doc
+if (($url -and $expectedUrl -cne $url) -or (!$url -and $expectedUrl.TrimEnd('/') -cne 'https://gemini.google.com/app')) {
+  throw 'Gemini conversation changed before typing.'
+}
 $previous = @(Controls $doc ([Windows.Automation.ControlType]::Group) | Where-Object { $_.Current.AutomationId -like 'model-response-message-content*' } | ForEach-Object {$_.Current.AutomationId})
-$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Message)
-$send = Wait-Until { Named $doc '傳送訊息' } 5 'Could not fill the Gemini composer.'
-if ((ValueOf $doc) -ne $expectedUrl -or ((ValueOf $field) -replace '\r\n',"`n") -cne ($Message -replace '\r\n',"`n")) { throw 'Gemini conversation or draft changed before send.' }
-Invoke-Control $send
+Send-ComposerMessage $window $doc $expectedUrl $Message
 $answer = Wait-Until {
   $doc = AppDocument
   $current = ValueOf $doc
