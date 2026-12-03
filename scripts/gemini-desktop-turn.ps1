@@ -61,8 +61,10 @@ if ($url) {
   }
   $null = Wait-Until { (ValueOf (AppDocument)) -eq $url } 10 'Could not select the linked Gemini conversation.'
 } else {
-  $newChat = Named $doc '發起新對話'
-  if (!$newChat) { throw 'Gemini new conversation control is unavailable.' }
+  $newChat = Controls $doc ([Windows.Automation.ControlType]::Hyperlink) | Where-Object {
+    $_.Current.Name -ceq '新對話' -and (ValueOf $_) -ceq 'https://gemini.google.com/app'
+  } | Select-Object -First 1
+  if (!$newChat) { throw 'Gemini sidebar new conversation control is unavailable.' }
   Invoke-Control $newChat
   $null = Wait-Until { (ValueOf (AppDocument)).TrimEnd('/') -eq 'https://gemini.google.com/app' -and (Named (AppDocument) '你想從哪裡著手？') } 10 'New Gemini conversation did not open.'
 }
