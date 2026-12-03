@@ -25,11 +25,12 @@ using System.Windows.Automation;
 
 public static class GeminiDesktopKeyboard
 {
-    private const ushort Shift = 0x10;
-    private const ushort Enter = 0x0D;
+    private const ushort LeftShiftScanCode = 0x2A;
+    private const ushort EnterScanCode = 0x1C;
     private const uint KeyUp = 0x0002;
     private const uint Unicode = 0x0004;
-    private static readonly int[] Modifiers = { Shift, 0x11, 0x12, 0x5B, 0x5C };
+    private const uint ScanCode = 0x0008;
+    private static readonly int[] Modifiers = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
 
     [StructLayout(LayoutKind.Sequential)]
     private struct KeyboardInput
@@ -107,15 +108,15 @@ public static class GeminiDesktopKeyboard
             if (character == '\n')
             {
                 // In the chat composer, Shift+Enter inserts a line break.
-                inputs.Add(Key(Shift, 0, 0));
-                inputs.Add(Key(Enter, 0, 0));
-                inputs.Add(Key(Enter, 0, KeyUp));
-                inputs.Add(Key(Shift, 0, KeyUp));
+                inputs.Add(Key(LeftShiftScanCode, ScanCode));
+                inputs.Add(Key(EnterScanCode, ScanCode));
+                inputs.Add(Key(EnterScanCode, ScanCode | KeyUp));
+                inputs.Add(Key(LeftShiftScanCode, ScanCode | KeyUp));
             }
             else
             {
-                inputs.Add(Key(0, character, Unicode));
-                inputs.Add(Key(0, character, Unicode | KeyUp));
+                inputs.Add(Key(character, Unicode));
+                inputs.Add(Key(character, Unicode | KeyUp));
             }
 
             if (inputs.Count >= 512 && !char.IsHighSurrogate(character))
@@ -130,15 +131,15 @@ public static class GeminiDesktopKeyboard
 
     public static void PressEnter(IntPtr window, AutomationElement field)
     {
-        Send(window, field, new[] { Key(Enter, 0, 0), Key(Enter, 0, KeyUp) });
+        Send(window, field, new[] { Key(EnterScanCode, ScanCode), Key(EnterScanCode, ScanCode | KeyUp) });
     }
 
-    private static Input Key(ushort virtualKey, ushort scanCode, uint flags)
+    private static Input Key(ushort scanCode, uint flags)
     {
         return new Input {
             Type = 1, // INPUT_KEYBOARD
             Data = new InputData {
-                Keyboard = new KeyboardInput { VirtualKey = virtualKey, ScanCode = scanCode, Flags = flags }
+                Keyboard = new KeyboardInput { ScanCode = scanCode, Flags = flags }
             }
         };
     }
@@ -195,13 +196,16 @@ function Wait-Until($test, $seconds, $failure) {
   } while ([DateTime]::UtcNow -lt $until)
   throw $failure
 }
+function Test-BlankComposerValue($field) {
+  $value = ((ValueOf $field) -replace '\s+', ' ').Trim()
+  $value -match '^(?:問問 Gemini(?: encrypted)?|)$'
+}
 function Blank-Composer($doc) {
   $field = Visible-Control $doc '請輸入 Gemini 提示詞' ([Windows.Automation.ControlType]::Edit)
   if (!$field -or !$field.Current.IsEnabled -or !$field.Current.IsKeyboardFocusable) {
     throw 'Gemini composer is not ready for keyboard input (Traditional Chinese UI required).'
   }
-  $value = ((ValueOf $field) -replace '\s+', ' ').Trim()
-  if ($value -notmatch '^(?:問問 Gemini(?: encrypted)?|)$') { throw 'Gemini has an unsent draft.' }
+  if (!(Test-BlankComposerValue $field)) { throw 'Gemini has an unsent draft.' }
   if (Visible-Control $doc '傳送訊息' ([Windows.Automation.ControlType]::Button)) { throw 'Gemini already has a draft or attachment.' }
   if (Visible-Control $doc '停止回覆' ([Windows.Automation.ControlType]::Button)) { throw 'Gemini is still generating a reply.' }
   return $field
@@ -226,6 +230,13 @@ function Send-ComposerMessage($window, $doc, $expectedUrl, $message) {
     $send -and $send.Current.IsEnabled -and ((ValueOf $field) -replace '\r\n?', "`n") -ceq $text
   } 5 'Gemini draft did not match the prompt or the send button was unavailable.'
   [GeminiDesktopKeyboard]::PressEnter($window, $field)
+  $null = Wait-Until {
+    try { $currentDoc = AppDocument } catch { return }
+    if (Visible-Control $currentDoc '停止回覆' ([Windows.Automation.ControlType]::Button)) { return $true }
+    $composer = Visible-Control $currentDoc '請輸入 Gemini 提示詞' ([Windows.Automation.ControlType]::Edit)
+    $composer -and (Test-BlankComposerValue $composer) -and
+      !(Visible-Control $currentDoc '傳送訊息' ([Windows.Automation.ControlType]::Button))
+  } 8 'Gemini did not submit after Enter. Check the draft in Gemini Desktop before retrying.'
 }
 Initialize-GeminiKeyboard
 [GeminiDesktopKeyboard]::Activate($window)

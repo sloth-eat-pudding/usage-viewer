@@ -24,13 +24,31 @@ function Post($from) {
     $bytes = [Text.Encoding]::UTF8.GetBytes(($request | ConvertTo-Json -Compress))
     $r = Invoke-WebRequest -UseBasicParsing $uri -Method Post -Headers @{Origin=$from} -ContentType 'application/json' -Body $bytes
     return @{code=[int]$r.StatusCode;body=($r.Content | ConvertFrom-Json)}
-  } catch { if ($_.Exception.Response) { return @{code=[int]$_.Exception.Response.StatusCode} }; throw }
+  } catch {
+    $response = $_.Exception.Response
+    if (!$response) { throw }
+    $body = if ($response.ContentType -like 'application/json*' -and $_.ErrorDetails.Message) {
+      $_.ErrorDetails.Message | ConvertFrom-Json
+    }
+    return @{code=[int]$response.StatusCode;body=$body}
+  }
+}
+function Wait-TurnResult {
+  for ($i=0;$i -lt 50;$i++) {
+    $result = Post $origin
+    if ($result.code -ne 202) { return $result }
+    Start-Sleep -Milliseconds 150
+  }
+  throw 'Test turn did not finish.'
 }
 try {
   Copy-Item (Join-Path $PSScriptRoot 'gemini-desktop-bridge.ps1') $fixture
   $worker = @'
 [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
+if ($inputData.message -ceq 'simulate blocked Enter') {
+  throw 'Gemini did not submit after Enter. Check the draft in Gemini Desktop before retrying.'
+}
 [IO.File]::AppendAllText($inputData.sessionFile,'!')
 $inputData.message
 '@
@@ -38,11 +56,7 @@ $inputData.message
   $server = Start-Bridge
   if ((Post 'http://example.invalid').code -ne 403) { throw 'Unexpected origin accepted' }
   if ((Post $origin).code -ne 202) { throw 'New turn not accepted' }
-  for ($i=0;$i -lt 50;$i++) {
-    $r = Post $origin
-    if ($r.code -ne 202) { break }
-    Start-Sleep -Milliseconds 150
-  }
+  $r = Wait-TurnResult
   if ($r.code -ne 200 -or $r.body.text -cne $request.message) { throw 'Unicode or multiline result lost' }
   $server.Kill()
   $server.WaitForExit()
@@ -51,7 +65,17 @@ $inputData.message
   if ([IO.File]::ReadAllText((Join-Path $fixture "session-$($request.sessionId).txt")) -ne '!') { throw 'Duplicate turn submitted' }
   $request.message = 'different'
   if ((Post $origin).code -ne 409) { throw 'Conflicting retry accepted' }
-  'Gemini bridge origin, Unicode, idempotency, restart and conflict checks passed.'
+
+  $request = @{sessionId=[guid]::NewGuid().ToString();requestId=[guid]::NewGuid().ToString();message='simulate blocked Enter'}
+  if ((Post $origin).code -ne 202) { throw 'Blocked Enter test request not accepted' }
+  $failure = Wait-TurnResult
+  $retry = Post $origin
+  if ($failure.code -ne 422 -or $failure.body.status -ne 'error' -or
+      $failure.body.error -notlike 'Gemini did not submit after Enter.*' -or
+      $retry.code -ne 422 -or $retry.body.error -cne $failure.body.error) {
+    throw 'Send failure was not reported consistently on polling and retry.'
+  }
+  'Gemini bridge origin, Unicode, idempotency, restart, conflict and send failure checks passed.'
 } finally {
   if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
   $resolved = (Resolve-Path -LiteralPath $fixture).Path
