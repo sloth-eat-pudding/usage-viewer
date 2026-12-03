@@ -21,7 +21,7 @@ function Start-Bridge {
 }
 function Post($from) {
   try {
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($request | ConvertTo-Json -Compress))
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($request | ConvertTo-Json -Compress -Depth 4))
     $r = Invoke-WebRequest -UseBasicParsing $uri -Method Post -Headers @{Origin=$from} -ContentType 'application/json' -Body $bytes
     return @{code=[int]$r.StatusCode;body=($r.Content | ConvertFrom-Json)}
   } catch {
@@ -50,6 +50,13 @@ if ($inputData.message -ceq 'simulate unacknowledged submit') {
   throw 'Gemini did not acknowledge the send action. Check the draft in Gemini Desktop before retrying.'
 }
 [IO.File]::AppendAllText($inputData.sessionFile,'!')
+if ($inputData.files) {
+  foreach ($file in $inputData.files) {
+    $digest = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
+    '{0}:{1}' -f [IO.Path]::GetFileName($file),$digest
+  }
+  return
+}
 $inputData.message
 '@
   [IO.File]::WriteAllText((Join-Path $fixture 'gemini-desktop-turn.ps1'),$worker)
@@ -75,7 +82,29 @@ $inputData.message
       $retry.code -ne 422 -or $retry.body.error -cne $failure.body.error) {
     throw 'Send failure was not reported consistently on polling and retry.'
   }
-  'Gemini bridge origin, Unicode, idempotency, restart, conflict and send failure checks passed.'
+  $files = @(@{name='note file.txt';base64='dGVzdA=='}, @{name='image.png';base64='AAEC/w=='})
+  $request = @{sessionId=[guid]::NewGuid().ToString();requestId=[guid]::NewGuid().ToString();message='read these files';attachments=$files}
+  $uploadRequest = $request
+  $request = @{sessionId=$uploadRequest.sessionId;requestId=$uploadRequest.requestId;message=$uploadRequest.message;poll=$true}
+  if ((Post $origin).code -ne 404) { throw 'Unknown request was accepted as a poll' }
+  $pollRequest = $request
+  $request = $uploadRequest
+  if ((Post $origin).code -ne 202) { throw 'Attachment turn not accepted' }
+  $request = $pollRequest
+  $attachmentResult = Wait-TurnResult
+  $expected = "note file.txt:dGVzdA==`r`nimage.png:AAEC/w=="
+  if ($attachmentResult.code -ne 200 -or $attachmentResult.body.text -cne $expected) { throw 'Attachment filenames or bytes changed' }
+  if (@(Get-ChildItem -Path $fixture -Directory -Filter 'attachments-*').Count) { throw 'Attachment staging folder was retained' }
+  $request = $uploadRequest
+  $files[1].base64 = 'AAEC/A=='
+  if ((Post $origin).code -ne 409) { throw 'Conflicting attachment bytes accepted' }
+  $request.requestId = [guid]::NewGuid().ToString()
+  $files[0].name = '../note.txt'
+  if ((Post $origin).code -ne 422) { throw 'Attachment path accepted' }
+  $files[0].name = 'note.txt'
+  $files[0].base64 = 'not valid!'
+  if ((Post $origin).code -ne 422) { throw 'Invalid attachment encoding accepted' }
+  'Gemini bridge origin, Unicode, idempotency, restart, conflict, send failure and attachment checks passed.'
 } finally {
   if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
   $resolved = (Resolve-Path -LiteralPath $fixture).Path
