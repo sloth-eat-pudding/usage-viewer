@@ -16,7 +16,54 @@ try {
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $windows = @(Get-Process Gemini -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0)
 if ($windows.Count -ne 1) { throw 'Open one signed-in Gemini desktop window.' }
-$root = [Windows.Automation.AutomationElement]::FromHandle($windows[0].MainWindowHandle)
+$window = $windows[0].MainWindowHandle
+$root = [Windows.Automation.AutomationElement]::FromHandle($window)
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class GeminiDesktopWindow {
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr param, string text,
+        uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool PostMessage(IntPtr window, uint message, IntPtr param, IntPtr value);
+
+    public static bool IsForeground(IntPtr window) {
+        return window != IntPtr.Zero && GetForegroundWindow() == window;
+    }
+
+    public static void RequestForeground(IntPtr window) {
+        if (IsForeground(window)) return;
+        if (IsIconic(window)) ShowWindowAsync(window, 9); // SW_RESTORE
+        SetForegroundWindow(window);
+    }
+
+    public static bool OwnsDialog(IntPtr owner, IntPtr dialog) {
+        const uint GwOwner = 4;
+        return dialog != IntPtr.Zero && GetWindow(dialog, GwOwner) == owner;
+    }
+
+    public static void OpenFiles(IntPtr owner, IntPtr dialog, IntPtr edit, IntPtr button, string selection) {
+        const uint WmSetText = 0x000C, AbortIfHung = 2, BmClick = 0x00F5;
+        if (!IsForeground(dialog) || !OwnsDialog(owner, dialog) ||
+            !IsChild(dialog, edit) || !IsChild(dialog, button))
+            throw new InvalidOperationException("The Gemini file picker is no longer active.");
+        IntPtr result;
+        if (SendMessageTimeout(edit, WmSetText, IntPtr.Zero, selection, AbortIfHung, 2000, out result) == IntPtr.Zero ||
+            result == IntPtr.Zero)
+            throw new InvalidOperationException("Could not enter files in the Gemini file picker.");
+        if (!IsForeground(dialog) || !PostMessage(button, BmClick, IntPtr.Zero, IntPtr.Zero))
+            throw new InvalidOperationException("Could not confirm files in the Gemini file picker.");
+    }
+}
+'@
 $desc = [Windows.Automation.TreeScope]::Descendants
 function Named($parent, $name) {
   $parent.FindFirst($desc, [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name))
@@ -99,36 +146,16 @@ function Add-Turn-Attachments($paths) {
   $open = Picker-Control $dialog '1' 'Button'
   if (!$name -or !$open) { throw 'The Gemini file picker controls are unavailable.' }
   $selection = if ($paths.Count -eq 1) { $paths[0] } else { ($paths | ForEach-Object { '"' + $_ + '"' }) -join ' ' }
+  $dialogWindow = $dialog.Current.NativeWindowHandle
+  if (![GeminiDesktopWindow]::OwnsDialog($window,$dialogWindow)) {
+    throw 'The file picker no longer belongs to Gemini Desktop.'
+  }
+  [GeminiDesktopWindow]::RequestForeground($dialogWindow)
+  $null = Wait-Until {
+    [GeminiDesktopWindow]::IsForeground($dialogWindow)
+  } 4 'Windows did not activate the Gemini file picker. Check the open dialog before retrying.'
   # The native picker exposes these controls through UIA without action patterns.
-  Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-
-public static class GeminiFilePicker {
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
-    [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr param, string text,
-        uint flags, uint timeout, out IntPtr result);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern bool PostMessage(IntPtr window, uint message, IntPtr param, IntPtr value);
-
-    public static void Open(IntPtr owner, IntPtr dialog, IntPtr edit, IntPtr button, string selection) {
-        const uint GwOwner = 4, WmSetText = 0x000C, AbortIfHung = 2, BmClick = 0x00F5;
-        if (GetForegroundWindow() != dialog || GetWindow(dialog, GwOwner) != owner ||
-            !IsChild(dialog, edit) || !IsChild(dialog, button))
-            throw new InvalidOperationException("The Gemini file picker is no longer active.");
-        IntPtr result;
-        if (SendMessageTimeout(edit, WmSetText, IntPtr.Zero, selection, AbortIfHung, 2000, out result) == IntPtr.Zero ||
-            result == IntPtr.Zero)
-            throw new InvalidOperationException("Could not enter files in the Gemini file picker.");
-        if (GetForegroundWindow() != dialog || !PostMessage(button, BmClick, IntPtr.Zero, IntPtr.Zero))
-            throw new InvalidOperationException("Could not confirm files in the Gemini file picker.");
-    }
-}
-'@
-  [GeminiFilePicker]::Open($root.Current.NativeWindowHandle,$dialog.Current.NativeWindowHandle,
+  [GeminiDesktopWindow]::OpenFiles($window,$dialogWindow,
     $name.Current.NativeWindowHandle,$open.Current.NativeWindowHandle,$selection)
   $null = Wait-Until {
     if (Find-File-Picker) { return }
@@ -151,6 +178,9 @@ function Ready-Composer($doc, $allowedDraft) {
   }
   return $field
 }
+# Windows may decline activation by a background process. UIA can still
+# submit a text turn when Gemini remains in the background.
+[GeminiDesktopWindow]::RequestForeground($window)
 $doc = AppDocument
 $url = if (Test-Path -LiteralPath $SessionFile) { [IO.File]::ReadAllText($SessionFile) }
 $text = $Message -replace '\r\n?', "`n"

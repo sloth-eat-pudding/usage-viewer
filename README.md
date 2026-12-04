@@ -58,11 +58,11 @@ Claude 來源包括 Desktop、CLI 與可選的自訂 `plan-usage-history.json`�
 
 ## Token Chat 與 Gemini 桌面版
 
-在使用 Gemini 的同一台 Windows 電腦開啟 `http://localhost:24000/token-chat/`。網站端支援 Gemini 時，可在新聊天選擇 Gemini。Usage Viewer 透過 Windows 無障礙介面操作已登入的繁體中文 Gemini App，並在核對輸入內容後送出。Bridge 不主動將 Gemini 切到前景。同一個網站聊天室會接續同一個 Gemini 對話，續問時對話須仍可在側欄找到。如果相同對話已留有與請求完全一致的草稿，可以繼續送出該草稿。
+在使用 Gemini 的同一台 Windows 電腦開啟 `http://localhost:24000/token-chat/`。網站端支援 Gemini 時，可在新聊天選擇 Gemini。Usage Viewer 會嘗試啟用 Gemini 視窗，再透過 Windows 無障礙介面操作已登入的繁體中文 Gemini App，並在核對輸入內容後送出。如果 Windows 未將 Gemini 切到前景，文字請求仍可透過無障礙介面送出。同一個網站聊天室會接續同一個 Gemini 對話，續問時對話須仍可在側欄找到。如果相同對話已留有與請求完全一致的草稿，可以繼續送出該草稿。
 
 Windows bridge 隨 Usage Viewer 啟動，接收 `POST http://127.0.0.1:8766/gemini/chat`。支援的瀏覽器來源為 `http://localhost:24000` 和 `http://127.0.0.1:24000`。JSON 包含 UUID 格式的 `sessionId`、每則訊息唯一的 UUID `requestId` 及文字 `message`。網站以相同三個欄位輪詢，收到 202 表示等待，200 會帶回 `text`。重新整理時沿用原 requestId；若請求中途被打斷，先到 App 確認送出狀態。為支援重試，bridge 會在 `%USERPROFILE%\.usage-viewer\gemini-chat` 保留這個整合產生的回覆與對話對應。
 
-送出附件時，可在原 JSON 加上 `attachments: [{"name":"note.txt","base64":"dGVzdA=="}]`。`base64` 是不帶 `data:` 前綴的檔案內容，`name` 是含副檔名的檔名。每則最多 10 份，解碼後合計上限 10 MiB。支援常見圖片、PDF、Office 文件、純文字、表格與程式碼檔。Windows bridge 暫存附件，透過 Gemini 的「上傳檔案」對話框附加到同一則訊息，並在工作結束後移除暫存檔。檔案選擇器可能取得前景。
+送出附件時，可在原 JSON 加上 `attachments: [{"name":"note.txt","base64":"dGVzdA=="}]`。`base64` 是不帶 `data:` 前綴的檔案內容，`name` 是含副檔名的檔名。每則最多 10 份，解碼後合計上限 10 MiB。支援常見圖片、PDF、Office 文件、純文字、表格與程式碼檔。Windows bridge 暫存附件，透過 Gemini 的「上傳檔案」對話框附加到同一則訊息，並在工作結束後移除暫存檔。Bridge 會確認檔案選擇器屬於 Gemini 並已取得前景，再填入附件。
 
 附件請求可用完整 JSON 重試，也可只帶原有 `sessionId`、`requestId`、`message` 和 `"poll":true` 來查詢。這種查詢省略 `attachments`，收到 404 時代表原送出尚未被 bridge 接受，可以用同一個 `requestId` 重試完整 JSON。已接受的請求若換了附件內容、名稱或順序，bridge 會回傳 409。
 
