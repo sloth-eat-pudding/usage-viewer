@@ -103,6 +103,11 @@ function Serve-Chat {
       $data.message -isnot [string] -or [string]::IsNullOrWhiteSpace($data.message)) { Respond 422 @{status='error';error='Expected UUID requestId, UUID sessionId, and message.'}; return }
   $id = $data.requestId.ToLowerInvariant()
   $session = $data.sessionId.ToLowerInvariant()
+  if ($null -ne $data.model -and ($data.model -isnot [string] -or
+      $data.model -cnotin @('auto', 'hydrogen', 'neon', 'carbon'))) {
+    Respond 422 @{status='error';error='Unsupported Gemini model.'}; return
+  }
+  $model = [string]$data.model
   $pollOnly = $data.poll -is [bool] -and $data.poll
   if ($pollOnly -and $null -ne $data.attachments) { Respond 422 @{status='error';error='A poll does not include attachments.'}; return }
   try { $attachments = @(Read-Attachments $data.attachments) }
@@ -119,7 +124,9 @@ function Serve-Chat {
   if ([IO.File]::Exists($path)) {
     $record = [IO.File]::ReadAllText($path) | ConvertFrom-Json
     $savedHash = if ($pollOnly -and $record.messageHash) { $record.messageHash } else { $record.hash }
-    if ($savedHash -cne $hash -or $record.session -ne $session) { Respond 409 @{status='error';error='Request ID already used.'}; return }
+    if ($savedHash -cne $hash -or $record.session -ne $session -or [string]$record.model -cne $model) {
+      Respond 409 @{status='error';error='Request ID already used.'}; return
+    }
     if ($record.result.status -eq 'pending' -and (!$active -or $active.path -ne $path)) {
       $record.result = @{status='error';error='Bridge restarted during this turn. Check the desktop conversation before resending.'}
       Save-Record $path $record
@@ -129,7 +136,7 @@ function Serve-Chat {
   }
   if ($pollOnly) { Respond 404 @{status='error';error='Request has not been accepted.'}; return }
   if ($active) { Respond 202 @{status='pending'}; return }
-  $record = @{session=$session; hash=$hash; messageHash=$messageHash; result=@{status='pending'}}
+  $record = @{session=$session; hash=$hash; messageHash=$messageHash; model=$model; result=@{status='pending'}}
   Save-Record $path $record
   $turnPath = Join-Path $PSScriptRoot 'gemini-desktop-turn.ps1'
   $info = [Diagnostics.ProcessStartInfo]::new('powershell.exe', "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$turnPath`"")
@@ -153,7 +160,7 @@ function Serve-Chat {
     $process = [Diagnostics.Process]::Start($info)
     $job = @{path=$path;record=$record;process=$process;stdout=$process.StandardOutput.ReadToEndAsync()
       stderr=$process.StandardError.ReadToEndAsync();deadline=[DateTime]::UtcNow.AddMinutes(4);folder=$folder}
-    $inputJson = @{sessionFile=(Join-Path $directory "session-$session.txt");message=$data.message;files=$files} | ConvertTo-Json -Compress
+    $inputJson = @{sessionFile=(Join-Path $directory "session-$session.txt");message=$data.message;files=$files;model=$model} | ConvertTo-Json -Compress
     $bytes = [Text.Encoding]::UTF8.GetBytes($inputJson)
     $process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
     $process.StandardInput.Close()

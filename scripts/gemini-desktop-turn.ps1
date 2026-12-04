@@ -3,10 +3,12 @@ $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $files = @()
+$model = $null
 if (!$SessionFile) {
   $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
   $SessionFile = $inputData.sessionFile
   $Message = $inputData.message
+  $model = $inputData.model
   if ($inputData.files) { $files = @($inputData.files) }
 }
 $lock = [Threading.Mutex]::new($false, 'Local\UsageViewer.GeminiDesktopTurn')
@@ -181,6 +183,33 @@ function Focus-Composer($doc, $field) {
   $null = Wait-Until {
     [GeminiDesktopWindow]::IsForeground($window) -and $field.Current.HasKeyboardFocus
   } 4 'Gemini did not focus its typing area. Check the window before retrying.'
+}
+function Gemini-ModelPicker($doc) {
+  Controls $doc ([Windows.Automation.ControlType]::Button) | Where-Object {
+    $_.Current.Name -match '^開啟模式挑選器，目前為「[^」]+」模式$' -and !$_.Current.IsOffscreen
+  } | Select-Object -First 1
+}
+function Select-GeminiModel($doc, $expectedUrl, $label, $choiceName) {
+  $picker = Gemini-ModelPicker $doc
+  if (!$picker -or !$picker.Current.IsEnabled) { throw 'The Gemini model picker is unavailable.' }
+  if ($picker.Current.Name -ceq "開啟模式挑選器，目前為「$label」模式") { return }
+  Click-GeminiControl $doc $picker
+  $option = Wait-Until {
+    $currentDoc = AppDocument
+    if ((ValueOf $currentDoc) -cne $expectedUrl) { throw 'Gemini conversation changed while selecting a model.' }
+    Controls $currentDoc ([Windows.Automation.ControlType]::RadioButton) | Where-Object {
+      $_.Current.Name -match $choiceName -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen
+    } | Select-Object -First 1
+  } 5 "Gemini did not offer the requested model ($label)."
+  $currentDoc = AppDocument
+  if ((ValueOf $currentDoc) -cne $expectedUrl) { throw 'Gemini conversation changed while selecting a model.' }
+  Click-GeminiControl $currentDoc $option
+  $null = Wait-Until {
+    $currentDoc = AppDocument
+    if ((ValueOf $currentDoc) -cne $expectedUrl) { throw 'Gemini conversation changed after selecting a model.' }
+    $currentPicker = Gemini-ModelPicker $currentDoc
+    $currentPicker -and $currentPicker.Current.Name -ceq "開啟模式挑選器，目前為「$label」模式"
+  } 5 "Gemini did not confirm the requested model ($label)."
 }
 function Test-BlankValue($value) {
   (($value -replace '\s+', ' ').Trim()) -match '^(?:問問 Gemini(?: encrypted)?|)$'
@@ -397,6 +426,18 @@ if (![GeminiDesktopWindow]::IsForeground($window)) {
   $field = Ready-Composer $doc $text $files.Count
   Focus-Composer $doc $field
 }
+if ($model) {
+  $modelLabel, $modelChoice = switch -CaseSensitive ($model) {
+    'auto' { '自動'; '^自動(?:\s|$)' }
+    'hydrogen' { 'Hydrogen'; '\bHydrogen$' }
+    'neon' { 'Neon'; '\bNeon$' }
+    'carbon' { 'Carbon'; '\bCarbon$' }
+    default { throw 'Unsupported Gemini model.' }
+  }
+  $doc = AppDocument
+  if ((ValueOf $doc) -cne $expectedUrl) { throw 'Gemini conversation changed before model selection.' }
+  Select-GeminiModel $doc $expectedUrl $modelLabel $modelChoice
+}
 $doc = Wait-Until {
   $currentDoc = AppDocument
   if ((ValueOf $currentDoc) -cne $expectedUrl) { throw 'Gemini conversation changed before send.' }
@@ -416,6 +457,12 @@ if (@(Attachment-Buttons $doc).Count -ne $files.Count) {
 }
 $send = Named $doc '傳送訊息'
 if (!$send -or !$send.Current.IsEnabled -or $send.Current.IsOffscreen) { throw 'Gemini send button changed before send.' }
+if ($model) {
+  $picker = Gemini-ModelPicker $doc
+  if (!$picker -or $picker.Current.Name -cne "開啟模式挑選器，目前為「$modelLabel」模式") {
+    throw "Gemini model changed before send ($modelLabel expected)."
+  }
+}
 Click-GeminiControl $doc $send
 $null = Wait-Until {
   try { $currentDoc = AppDocument } catch { return }

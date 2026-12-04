@@ -50,6 +50,7 @@ if ($inputData.message -ceq 'simulate unacknowledged submit') {
   throw 'Gemini did not acknowledge the send action. Check the draft in Gemini Desktop before retrying.'
 }
 [IO.File]::AppendAllText($inputData.sessionFile,'!')
+if ($inputData.model) { "model=$($inputData.model)" }
 if ($inputData.files) {
   foreach ($file in $inputData.files) {
     $digest = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
@@ -83,17 +84,21 @@ $inputData.message
     throw 'Send failure was not reported consistently on polling and retry.'
   }
   $files = @(@{name='note file.txt';base64='dGVzdA=='}, @{name='image.png';base64='AAEC/w=='})
-  $request = @{sessionId=[guid]::NewGuid().ToString();requestId=[guid]::NewGuid().ToString();message='read these files';attachments=$files}
+  $request = @{sessionId=[guid]::NewGuid().ToString();requestId=[guid]::NewGuid().ToString();message='read these files';model='carbon';attachments=$files}
   $uploadRequest = $request
-  $request = @{sessionId=$uploadRequest.sessionId;requestId=$uploadRequest.requestId;message=$uploadRequest.message;poll=$true}
+  $request = @{sessionId=$uploadRequest.sessionId;requestId=$uploadRequest.requestId;message=$uploadRequest.message;model=$uploadRequest.model;poll=$true}
   if ((Post $origin).code -ne 404) { throw 'Unknown request was accepted as a poll' }
   $pollRequest = $request
   $request = $uploadRequest
   if ((Post $origin).code -ne 202) { throw 'Attachment turn not accepted' }
   $request = $pollRequest
   $attachmentResult = Wait-TurnResult
-  $expected = "note file.txt:dGVzdA==`r`nimage.png:AAEC/w=="
-  if ($attachmentResult.code -ne 200 -or $attachmentResult.body.text -cne $expected) { throw 'Attachment filenames or bytes changed' }
+  $expected = "model=carbon`r`nnote file.txt:dGVzdA==`r`nimage.png:AAEC/w=="
+  if ($attachmentResult.code -ne 200 -or $attachmentResult.body.text -cne $expected) { throw 'Model or attachments changed' }
+  $request.model = 'neon'
+  if ((Post $origin).code -ne 409) { throw 'Poll with a different model was accepted' }
+  $request.model = 'Carbon'
+  if ((Post $origin).code -ne 422) { throw 'Unsupported model was accepted' }
   if (@(Get-ChildItem -Path $fixture -Directory -Filter 'attachments-*').Count) { throw 'Attachment staging folder was retained' }
   $request = $uploadRequest
   $files[1].base64 = 'AAEC/A=='
@@ -104,7 +109,7 @@ $inputData.message
   $files[0].name = 'note.txt'
   $files[0].base64 = 'not valid!'
   if ((Post $origin).code -ne 422) { throw 'Invalid attachment encoding accepted' }
-  'Gemini bridge origin, Unicode, idempotency, restart, conflict, send failure and attachment checks passed.'
+  'Gemini bridge origin, Unicode, idempotency, restart, conflict, model, send failure and attachment checks passed.'
 } finally {
   if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
   $resolved = (Resolve-Path -LiteralPath $fixture).Path
