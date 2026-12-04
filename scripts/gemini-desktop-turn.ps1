@@ -200,6 +200,81 @@ function Query-Text($label) {
   }
   $lines -join "`n"
 }
+function Format-GeminiInline($node, [switch]$plain) {
+  $element = $node.Cached
+  if ($element.ControlType -in @([Windows.Automation.ControlType]::Button, [Windows.Automation.ControlType]::List)) { return }
+  $children = $node.CachedChildren
+  $text = if ($children.Count) {
+    ($children | ForEach-Object { Format-GeminiInline $_ -Plain:$plain }) -join ''
+  } else { [string]$element.Name }
+  if (!$plain -and $element.LocalizedControlType -eq '程式碼' -and $text -and $text -notmatch '[`\r\n]') {
+    return ('`' + $text + '`')
+  }
+  $text
+}
+function Format-GeminiCodeBlock([string]$text) {
+  $fence = if ($text -match '(?m)^\s*```') { '~~~' } else { '```' }
+  "$fence`n$($text.TrimEnd("`r", "`n"))`n$fence"
+}
+function Format-GeminiTable($node) {
+  $rows = @($node.CachedChildren | Where-Object { $_.Cached.LocalizedControlType -eq '列' })
+  if (!$rows.Count -or !$rows[0].CachedChildren.Count) { return (Format-GeminiInline $node) }
+  $width = $rows[0].CachedChildren.Count
+  $needsPlainTable = $false
+  $lines = @(foreach ($row in $rows) {
+    $cells = @($row.CachedChildren | ForEach-Object { ([string](Format-GeminiInline $_) -replace '\r?\n', ' ').Trim() })
+    if ($cells.Count -ne $width -or ($cells | Where-Object { $_.Contains('|') })) { $needsPlainTable = $true }
+    '| ' + ($cells -join ' | ') + ' |'
+  })
+  if ($needsPlainTable) { return (Format-GeminiCodeBlock ($lines -join "`n")) }
+  $separator = '| ' + ((@('---') * $width) -join ' | ') + ' |'
+  (@($lines[0], $separator) + @($lines | Select-Object -Skip 1)) -join "`n"
+}
+function Format-GeminiBlocks($node, [int]$depth = 0) {
+  $element = $node.Cached
+  $children = $node.CachedChildren
+  if ($element.ClassName -match '(?:^|\s)elicitation\S*(?:\s|$)') { return }
+  if ($element.ClassName -match '(?:^|\s)code-block(?:-component)?(?:\s|$)') {
+    $code = $children | Where-Object { $_.Cached.LocalizedControlType -eq '程式碼' } | Select-Object -First 1
+    if ($code) { return (Format-GeminiCodeBlock (Format-GeminiInline $code -Plain)) }
+  }
+  switch ($element.ControlType.ProgrammaticName) {
+    'ControlType.Button' { return }
+    'ControlType.Table' { return (Format-GeminiTable $node) }
+    'ControlType.List' {
+      $items = foreach ($item in $children) {
+        if ($item.Cached.ControlType -ne [Windows.Automation.ControlType]::ListItem) { continue }
+        $text = ([string](Format-GeminiInline $item) -replace '\s*\r?\n\s*', ' ').Trim()
+        if ($text) { ('  ' * $depth) + '- ' + $text }
+        foreach ($nested in $item.CachedChildren) {
+          if ($nested.Cached.ControlType -eq [Windows.Automation.ControlType]::List) {
+            Format-GeminiBlocks $nested ($depth + 1)
+          }
+        }
+      }
+      return ($items -join "`n")
+    }
+  }
+  if ($element.LocalizedControlType -eq '標題') { return ('### ' + $element.Name.Trim()) }
+  if ($element.ClassName -match '(?:^|\s)(?:markdown-main-panel|table-block(?:-component)?)(?:\s|$)') {
+    foreach ($child in $children) { Format-GeminiBlocks $child $depth }
+    return
+  }
+  Format-GeminiInline $node
+}
+function Read-GeminiReply($response) {
+  $cache = [Windows.Automation.CacheRequest]::new()
+  $cache.TreeScope = [Windows.Automation.TreeScope]::Subtree
+  $cache.TreeFilter = [Windows.Automation.Automation]::RawViewCondition
+  $cache.Add([Windows.Automation.AutomationElement]::NameProperty)
+  $cache.Add([Windows.Automation.AutomationElement]::ControlTypeProperty)
+  $cache.Add([Windows.Automation.AutomationElement]::LocalizedControlTypeProperty)
+  $cache.Add([Windows.Automation.AutomationElement]::ClassNameProperty)
+  $tree = $response.GetUpdatedCache($cache)
+  $markdown = (Format-GeminiBlocks $tree | Where-Object { ![string]::IsNullOrWhiteSpace($_) }) -join "`n`n"
+  if (!$markdown) { throw 'Gemini finished without a readable text reply.' }
+  $markdown
+}
 function Attachment-Buttons($doc) {
   Controls $doc ([Windows.Automation.ControlType]::Button) | Where-Object {
     $name = $_.Current.Name
@@ -391,9 +466,7 @@ $answer = Wait-Until {
   }
   if ([IO.File]::ReadAllText($SessionFile) -ne $current) { throw 'Gemini conversation changed.' }
   if ($finished) {
-    $parts = @(Controls $response ([Windows.Automation.ControlType]::Text) | ForEach-Object {$_.Current.Name} | Where-Object {$_})
-    if (!$parts.Count) { throw 'Gemini finished without a readable text reply.' }
-    return ($parts -join "`n")
+    return (Read-GeminiReply $response)
   }
 } 180 'Gemini timed out; check the desktop conversation before sending again.'
 $answer
