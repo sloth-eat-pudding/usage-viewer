@@ -13,7 +13,7 @@ $lock = [Threading.Mutex]::new($false, 'Local\UsageViewer.GeminiDesktopTurn')
 try { $acquired = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
 if (!$acquired) { throw 'Another desktop turn is still active.' }
 try {
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
 $windows = @(Get-Process Gemini -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0)
 if ($windows.Count -ne 1) { throw 'Open one signed-in Gemini desktop window.' }
 $window = $windows[0].MainWindowHandle
@@ -23,12 +23,39 @@ using System;
 using System.Runtime.InteropServices;
 
 public static class GeminiDesktopWindow {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Point {
+        public int X, Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MouseInput {
+        public int X, Y;
+        public uint Data, Flags, Time;
+        public UIntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Input {
+        public uint Type;
+        public MouseInput Mouse;
+    }
+
+    static readonly int[] HeldKeys = { 0x01, 0x02, 0x10, 0x11, 0x12, 0x5B, 0x5C };
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y,
+        int width, int height, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr param, string text,
         uint flags, uint timeout, out IntPtr result);
@@ -45,9 +72,54 @@ public static class GeminiDesktopWindow {
         SetForegroundWindow(window);
     }
 
+    public static bool RaiseForClick(IntPtr window) {
+        const uint NoSize = 0x0001, NoMove = 0x0002, NoActivate = 0x0010, NoOwnerZOrder = 0x0200;
+        return SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0, NoSize | NoMove | NoActivate | NoOwnerZOrder);
+    }
+
     public static bool OwnsDialog(IntPtr owner, IntPtr dialog) {
         const uint GwOwner = 4;
         return dialog != IntPtr.Zero && GetWindow(dialog, GwOwner) == owner;
+    }
+
+    public static void Click(IntPtr window, int x, int y, bool activate) {
+        const uint Root = 2, Move = 0x0001, LeftDown = 0x0002, LeftUp = 0x0004,
+            RightDown = 0x0008, RightUp = 0x0010, VirtualDesktop = 0x4000, Absolute = 0x8000;
+        const int SwapButtons = 23, VirtualLeft = 76, VirtualTop = 77, VirtualWidth = 78, VirtualHeight = 79;
+        // UI Automation supplies physical screen coordinates.
+        IntPtr dpi = SetThreadDpiAwarenessContext(new IntPtr(-4)); // Per-monitor aware v2
+        try {
+            int left = GetSystemMetrics(VirtualLeft), top = GetSystemMetrics(VirtualTop);
+            int width = GetSystemMetrics(VirtualWidth), height = GetSystemMetrics(VirtualHeight);
+            bool swap = GetSystemMetrics(SwapButtons) != 0;
+            var point = new Point { X = x, Y = y };
+            if (window == IntPtr.Zero || x < left || y < top || x - left >= width || y - top >= height ||
+                GetAncestor(WindowFromPoint(point), Root) != window)
+                throw new InvalidOperationException("The Gemini click target is no longer unobstructed.");
+            var move = new MouseInput {
+                X = (int)((2L * (x - left) + 1) * 32768 / width),
+                Y = (int)((2L * (y - top) + 1) * 32768 / height),
+                Flags = Move | VirtualDesktop | Absolute
+            };
+            Send(window, new[] {
+                new Input { Mouse = move },
+                new Input { Mouse = new MouseInput { Flags = swap ? RightDown : LeftDown } },
+                new Input { Mouse = new MouseInput { Flags = swap ? RightUp : LeftUp } }
+            }, !activate);
+        } finally {
+            if (dpi != IntPtr.Zero) SetThreadDpiAwarenessContext(dpi);
+        }
+    }
+
+    static void Send(IntPtr window, Input[] events, bool requireForeground) {
+        foreach (int key in HeldKeys) {
+            if (GetAsyncKeyState(key) < 0)
+                throw new InvalidOperationException("Release mouse buttons and modifier keys before using Gemini Desktop.");
+        }
+        if (requireForeground && !IsForeground(window))
+            throw new InvalidOperationException("Gemini Desktop lost the foreground. Check the draft before retrying.");
+        if (SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(Input))) != events.Length)
+            throw new InvalidOperationException("Windows did not accept all Gemini input. Check the draft before retrying.");
     }
 
     public static void OpenFiles(IntPtr owner, IntPtr dialog, IntPtr edit, IntPtr button, string selection) {
@@ -73,6 +145,18 @@ function Controls($parent, $type) {
 }
 function ValueOf($element) { $element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
 function Invoke-Control($element) { $element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+function Click-GeminiControl($doc, $control, [switch]$activate) {
+  $point = [Windows.Point]::new(0, 0)
+  if (!$control.TryGetClickablePoint([ref]$point)) { throw 'The Gemini control is not clickable.' }
+  $point = [Windows.Point]::new([Math]::Floor($point.X), [Math]::Floor($point.Y))
+  $target = [Windows.Automation.AutomationElement]::FromPoint($point)
+  $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+  while ($target -and !$target.Equals($control) -and !$target.Equals($doc)) {
+    $target = $walker.GetParent($target)
+  }
+  if (!$target -or !$target.Equals($control)) { throw 'The Gemini control moved or is covered. Check the window before retrying.' }
+  [GeminiDesktopWindow]::Click($window,[int]$point.X,[int]$point.Y,$activate.IsPresent)
+}
 function AppDocument {
   foreach ($doc in (Controls $root ([Windows.Automation.ControlType]::Document))) {
     if ($doc.Current.Name -like '*Google Gemini*' -and (ValueOf $doc) -match '^https://gemini\.google\.com/app(?:$|/)') { return $doc }
@@ -87,6 +171,16 @@ function Wait-Until($test, $seconds, $failure) {
     Start-Sleep -Milliseconds 350
   } while ([DateTime]::UtcNow -lt $until)
   throw $failure
+}
+function Focus-Composer($doc, $field) {
+  $activate = ![GeminiDesktopWindow]::IsForeground($window)
+  if ($activate -and ![GeminiDesktopWindow]::RaiseForClick($window)) {
+    throw 'Windows did not raise the Gemini window.'
+  }
+  Click-GeminiControl $doc $field -Activate:$activate
+  $null = Wait-Until {
+    [GeminiDesktopWindow]::IsForeground($window) -and $field.Current.HasKeyboardFocus
+  } 4 'Gemini did not focus its typing area. Check the window before retrying.'
 }
 function Test-BlankValue($value) {
   (($value -replace '\s+', ' ').Trim()) -match '^(?:問問 Gemini(?: encrypted)?|)$'
@@ -165,21 +259,21 @@ function Add-Turn-Attachments($paths) {
     $count -eq $paths.Count
   } 25 'Gemini did not attach every requested file. Check the desktop draft before retrying.'
 }
-function Ready-Composer($doc, $allowedDraft) {
+function Ready-Composer($doc, $allowedDraft, [int]$attachmentCount = 0) {
   $field = Named $doc '請輸入 Gemini 提示詞'
   if (!$field) { throw 'Gemini composer unavailable (Traditional Chinese UI required).' }
   if (Named $doc '停止回覆') { throw 'Gemini is still generating a reply.' }
-  if (@(Attachment-Buttons $doc).Count) { throw 'Gemini already has attachments in the current draft.' }
+  if (@(Attachment-Buttons $doc).Count -ne $attachmentCount) {
+    throw 'The Gemini draft has unexpected attachments.'
+  }
   $value = (ValueOf $field) -replace '\r\n?', "`n"
   if (!(Test-BlankValue $value)) {
     if (!$allowedDraft -or $value -cne $allowedDraft) { throw 'Gemini has a different unsent draft.' }
-  } elseif (Named $doc '傳送訊息') {
+  } elseif (!$attachmentCount -and (Named $doc '傳送訊息')) {
     throw 'Gemini already has a draft or attachment.'
   }
   return $field
 }
-# Windows may decline activation by a background process. UIA can still
-# submit a text turn when Gemini remains in the background.
 [GeminiDesktopWindow]::RequestForeground($window)
 $doc = AppDocument
 $url = if (Test-Path -LiteralPath $SessionFile) { [IO.File]::ReadAllText($SessionFile) }
@@ -214,25 +308,40 @@ $field = Ready-Composer $doc $text
 $previous = @(Controls $doc ([Windows.Automation.ControlType]::Group) | Where-Object { $_.Current.AutomationId -like 'model-response-message-content*' } | ForEach-Object {$_.Current.AutomationId})
 if (Test-BlankValue (ValueOf $field)) {
   $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+  $null = Wait-Until {
+    $currentDoc = AppDocument
+    if ((ValueOf $currentDoc) -cne $expectedUrl) { throw 'Gemini conversation changed while filling the draft.' }
+    $currentField = Named $currentDoc '請輸入 Gemini 提示詞'
+    $currentField -and ((ValueOf $currentField) -replace '\r\n?', "`n") -ceq $text
+  } 10 'Gemini did not show the complete draft. Check the draft before retrying.'
 }
 if ($files.Count) { Add-Turn-Attachments $files }
-$send = Wait-Until {
+if (![GeminiDesktopWindow]::IsForeground($window)) {
+  $doc = AppDocument
+  if ((ValueOf $doc) -cne $expectedUrl) { throw 'Gemini conversation changed before activation.' }
+  $field = Ready-Composer $doc $text $files.Count
+  Focus-Composer $doc $field
+}
+$doc = Wait-Until {
   $currentDoc = AppDocument
   if ((ValueOf $currentDoc) -cne $expectedUrl) { throw 'Gemini conversation changed before send.' }
   $button = Named $currentDoc '傳送訊息'
-  if ($button -and $button.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $button.Current.IsEnabled) {
-    return $button
+  if ($button -and $button.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+      $button.Current.IsEnabled -and !$button.Current.IsOffscreen) {
+    return $currentDoc
   }
 } 12 'Gemini did not expose an enabled send button.'
-$doc = AppDocument
 $field = Named $doc '請輸入 Gemini 提示詞'
-if (!$field -or (ValueOf $doc) -cne $expectedUrl -or ((ValueOf $field) -replace '\r\n?', "`n") -cne $text) {
-  throw 'Gemini conversation or draft changed before send.'
+if ((ValueOf $doc) -cne $expectedUrl) { throw 'Gemini conversation changed before send.' }
+if (!$field -or ((ValueOf $field) -replace '\r\n?', "`n") -cne $text) {
+  throw 'Gemini draft changed before send.'
 }
-if ($files.Count -and @(Attachment-Buttons $doc).Count -ne $files.Count) {
+if (@(Attachment-Buttons $doc).Count -ne $files.Count) {
   throw 'Gemini draft attachments changed before send.'
 }
-Invoke-Control $send
+$send = Named $doc '傳送訊息'
+if (!$send -or !$send.Current.IsEnabled -or $send.Current.IsOffscreen) { throw 'Gemini send button changed before send.' }
+Click-GeminiControl $doc $send
 $null = Wait-Until {
   try { $currentDoc = AppDocument } catch { return }
   if (Named $currentDoc '停止回覆') { return $true }
